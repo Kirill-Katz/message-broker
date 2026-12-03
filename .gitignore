@@ -1,0 +1,8 @@
+/bin/
+/data/
+/.tools/
+/.work/
+/.pi/
+/tokens.json
+*.log
+.DS_Store

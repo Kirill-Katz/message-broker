@@ -1,0 +1,12 @@
+[
+  {
+    "token": "teacher-demo-token-change-me",
+    "publisher": "teacher",
+    "topics": ["grades"]
+  },
+  {
+    "token": "ana-demo-token-change-me",
+    "publisher": "Ana",
+    "topics": ["grades", "news"]
+  }
+]

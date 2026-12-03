@@ -1,0 +1,54 @@
+syntax = "proto3";
+
+package broker;
+
+option go_package = "lab4/gen/broker/v1;brokerv1";
+
+import "google/protobuf/timestamp.proto";
+
+// Part 2 contract. Authentication will use metadata:
+// authorization: Bearer <token> (not a field in PublishRequest).
+service Broker {
+  rpc Publish(PublishRequest) returns (PublishReply);
+  rpc Subscribe(SubscribeRequest) returns (stream Message);
+  rpc ListTopics(ListTopicsRequest) returns (ListTopicsReply);
+}
+
+message Message {
+  int64 id = 1;
+  string topic = 2;
+  string sender = 3;
+  string body = 4;
+  google.protobuf.Timestamp time = 5;
+}
+
+message PublishRequest {
+  string topic = 1;
+  string sender = 2;
+  string body = 3;
+}
+
+// Includes the assigned ID as required by the lab, as well as the full message.
+message PublishReply {
+  int64 id = 1;
+  Message message = 2;
+}
+
+message SubscribeRequest {
+  string topic = 1;
+  // Absent: new messages only. Present: replay IDs greater than after_id,
+  // then follow live messages. Set 0 to replay all retained messages.
+  optional int64 after_id = 2;
+}
+
+message ListTopicsRequest {}
+
+message Topic {
+  string topic = 1;
+  // Total retained messages, including those already delivered.
+  int64 size = 2;
+}
+
+message ListTopicsReply {
+  repeated Topic topics = 1;
+}
