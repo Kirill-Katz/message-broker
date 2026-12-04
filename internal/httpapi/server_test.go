@@ -80,6 +80,9 @@ func TestAuthorizationAndValidation(t *testing.T) {
 		{"wrong list method", "POST", "/topics", "", "", 405},
 		{"wrong stream method", "POST", "/topics/grades/stream", "", "", 405},
 		{"unknown path", "GET", "/missing", "", "", 404},
+		{"trailing slash", "GET", "/topics/grades/stream/", "", "", 404},
+		{"repeated slash", "GET", "/topics//grades/stream", "", "", 404},
+		{"empty topic", "GET", "/topics//stream", "", "", 400},
 		{"negative cursor", "GET", "/topics/grades/stream?after=-1", "", "", 400},
 		{"future cursor", "GET", "/topics/grades/stream?after=99", "", "", 400},
 		{"duplicate cursor", "GET", "/topics/grades/stream?after=0&after=0", "", "", 400},
@@ -109,6 +112,21 @@ func TestAuthorizationAndValidation(t *testing.T) {
 	}
 	if m.ID != 1 || m.Topic != "grades" || m.Sender != "teacher" || m.Time.IsZero() {
 		t.Fatalf("bad accepted message: %+v", m)
+	}
+}
+
+func TestHandlerRecoversBeforeWritingResponse(t *testing.T) {
+	// An intentionally missing broker panics in ListTopics. The directly
+	// deferred request finalizer must recover and return a JSON error.
+	api := &httpapi.API{Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	response := httptest.NewRecorder()
+	api.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/topics", nil))
+	if response.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500", response.Code)
+	}
+	var body map[string]string
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body["error"] != "internal server error" {
+		t.Fatalf("unexpected panic response: %s (%v)", response.Body.String(), err)
 	}
 }
 

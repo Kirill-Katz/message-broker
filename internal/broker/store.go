@@ -35,11 +35,21 @@ func openStore(dir string) (*store, []snapshot, error) {
 		lock.Close()
 		return nil, nil, fmt.Errorf("data directory already in use: %w", err)
 	}
-	s := &store{dir: dir, lock: lock}
-	fail := func(err error) (*store, []snapshot, error) { s.close(); return nil, nil, err }
+	storage := &store{dir: dir, lock: lock}
+	snapshots, err := loadSnapshots(dir)
+	if err != nil {
+		storage.close()
+		return nil, nil, err
+	}
+	return storage, snapshots, nil
+}
+
+// loadSnapshots ignores temporary files left by interrupted replacements, but
+// fails on invalid committed snapshots instead of silently losing history.
+func loadSnapshots(dir string) ([]snapshot, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fail(err)
+		return nil, err
 	}
 	var snapshots []snapshot
 	for _, entry := range entries {
@@ -48,56 +58,65 @@ func openStore(dir string) (*store, []snapshot, error) {
 		}
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
-			return fail(err)
+			return nil, err
 		}
 		var state snapshot
 		if err := json.Unmarshal(data, &state); err != nil {
-			return fail(fmt.Errorf("corrupt snapshot %s: %w", entry.Name(), err))
+			return nil, fmt.Errorf("corrupt snapshot %s: %w", entry.Name(), err)
 		}
 		if !ValidTopic(state.Topic) || entry.Name() != topicFilename(state.Topic) {
-			return fail(fmt.Errorf("invalid snapshot %s", entry.Name()))
+			return nil, fmt.Errorf("invalid snapshot %s", entry.Name())
 		}
 		for i, m := range state.Messages {
 			if m.ID != int64(i)+1 || m.Topic != state.Topic || m.Time.IsZero() || strings.TrimSpace(m.Sender) == "" {
-				return fail(fmt.Errorf("invalid message %d in %s", i, entry.Name()))
+				return nil, fmt.Errorf("invalid message %d in %s", i, entry.Name())
 			}
 		}
 		snapshots = append(snapshots, state)
 	}
-	return s, snapshots, nil
+	return snapshots, nil
 }
 
-func topicFilename(topic string) string { return hex.EncodeToString([]byte(topic)) + ".json" }
+func topicFilename(topic string) string {
+	return hex.EncodeToString([]byte(topic)) + ".json"
+}
 
 // save writes a complete replacement, syncs it, atomically renames it and syncs
 // the directory. A crash leaves either the previous or the new valid snapshot.
 // committed distinguishes a failure before rename from an uncertain directory
 // sync after rename, so the caller never reuses an already committed ID.
 func (s *store) save(topic string, messages []Message) (committed bool, err error) {
-	f, err := os.CreateTemp(s.dir, ".snapshot-*")
+	temporary, err := os.CreateTemp(s.dir, ".snapshot-*")
 	if err != nil {
 		return false, err
 	}
-	defer os.Remove(f.Name())
-	defer f.Close()
-	if err = json.NewEncoder(f).Encode(snapshot{Topic: topic, Messages: messages}); err != nil {
+	defer os.Remove(temporary.Name())
+	defer temporary.Close()
+
+	state := snapshot{Topic: topic, Messages: messages}
+	if err := json.NewEncoder(temporary).Encode(state); err != nil {
 		return false, err
 	}
-	if err = f.Sync(); err != nil {
+	if err := temporary.Sync(); err != nil {
 		return false, err
 	}
-	if err = f.Close(); err != nil {
+	if err := temporary.Close(); err != nil {
 		return false, err
 	}
-	if err = os.Rename(f.Name(), filepath.Join(s.dir, topicFilename(topic))); err != nil {
+
+	destination := filepath.Join(s.dir, topicFilename(topic))
+	if err := os.Rename(temporary.Name(), destination); err != nil {
 		return false, err
 	}
-	d, err := os.Open(s.dir)
+
+	// From this point on the new snapshot is installed, even if syncing the
+	// directory fails. The caller must not reuse the committed message ID.
+	directory, err := os.Open(s.dir)
 	if err != nil {
 		return true, err
 	}
-	defer d.Close()
-	return true, d.Sync()
+	defer directory.Close()
+	return true, directory.Sync()
 }
 
 func (s *store) close() error {

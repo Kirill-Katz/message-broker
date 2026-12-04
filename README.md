@@ -207,13 +207,19 @@ Generation was tested with `protoc 36.2`; use the same compiler version for byte
 | Requirement | Implementation / demonstration |
 | --- | --- |
 | Three console programs | `cmd/broker`, `cmd/publisher`, `cmd/subscriber` |
-| Queue, IDs, ordered fanout, concurrency | `internal/broker/broker.go`; two publishers + two subscribers |
-| Standard-library HTTP/JSON and open responses | `internal/httpapi/server.go`, `internal/client/client.go` |
+| Topic registry, IDs, lifecycle | `internal/broker/broker.go` |
+| Message model and topic validation | `internal/broker/message.go` |
+| Background delivery queue and per-reader cursors | `internal/broker/delivery.go`, `internal/broker/subscription.go` |
+| HTTP routing, responses and request logging | `internal/httpapi/server.go` |
+| Publish validation and streaming responses | `internal/httpapi/publish.go`, `internal/httpapi/stream.go` |
+| Shared HTTP client and subscriber stream processing | `internal/client/client.go`, `cmd/subscriber/stream.go` |
 | Atomic persistence, continuous IDs after restart | `internal/broker/store.go`; restart / SIGKILL tests |
 | Bearer authentication, 401/403, topic permissions | `internal/httpapi/auth.go`, `server.go`, `tokens.example.json` |
 | Request and delivery logs | `broker.log`, JSON structured logging in HTTP API |
 | Protobuf contract and generated bindings | `api/proto/broker.proto`, `gen/broker/v1`, `make proto` |
-| Tests | `internal/broker/broker_test.go`, `internal/httpapi/server_test.go`, `gen/broker/v1/contract_test.go` |
+| Tests | `internal/broker/broker_test.go`, `internal/httpapi/server_test.go`, `cmd/subscriber/stream_test.go`, `gen/broker/v1/contract_test.go` |
+
+The core is transport-independent: storage handles disk operations, delivery workers advance topic queues, and subscriptions own reader cursors. HTTP handlers handle only transport concerns. Lock ownership and the broker-before-topic lock order are documented beside the shared state. The subscriber keeps connection/retry control separate from message decoding and output.
 
 Tests cover concurrent publishers and identical ordered streams, topic isolation, replay/live boundaries, restart recovery, actual process kill during snapshot replacement, exclusive directory locking, corrupt storage, failed persistence without skipped IDs, shutdown, blocked/disconnected writers, auth and malformed/oversized requests, and request/delivery logs.
 

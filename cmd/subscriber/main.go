@@ -2,13 +2,11 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -44,33 +42,7 @@ func run() error {
 		after = &n
 	}
 	for {
-		res, err := c.Subscribe(ctx, *topic, after)
-		if err == nil {
-			if after == nil {
-				// This optional broker extension closes the reconnect gap even when the
-				// first connection ends before receiving its first message.
-				if cursor, parseErr := strconv.ParseInt(res.Header.Get("X-Subscription-Cursor"), 10, 64); parseErr == nil && cursor >= 0 {
-					after = &cursor
-				}
-			}
-			fmt.Fprintf(os.Stderr, "subscribed to %s\n", *topic)
-			decoder := json.NewDecoder(res.Body)
-			for {
-				var m broker.Message
-				if err = decoder.Decode(&m); err != nil {
-					break
-				}
-				if m.Topic != *topic || m.ID <= 0 || (after != nil && m.ID <= *after) {
-					err = fmt.Errorf("invalid or out-of-order message")
-					break
-				}
-				// stdout has exactly the format required by the lab; status is on stderr.
-				fmt.Printf("[%s] %s: %s\n", m.Topic, m.Sender, m.Body)
-				id := m.ID
-				after = &id
-			}
-			res.Body.Close()
-		}
+		after, err = receive(ctx, c, *topic, after)
 		if ctx.Err() != nil {
 			return nil
 		}
