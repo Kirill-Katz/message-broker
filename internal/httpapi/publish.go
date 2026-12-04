@@ -14,13 +14,13 @@ type publishRequest struct {
 }
 
 func (a *API) publish(w http.ResponseWriter, r *http.Request, state *requestLog) {
-	credential, known := a.Tokens.authenticate(r.Header.Values("Authorization"))
+	credential, known := a.Tokens.Authenticate(r.Header.Values("Authorization"))
 	if !known {
 		w.Header().Set("WWW-Authenticate", "Bearer")
 		a.fail(w, state, http.StatusUnauthorized, "missing or invalid bearer token")
 		return
 	}
-	if !credential.allows(state.topic) {
+	if !credential.Allows(state.topic) {
 		a.fail(w, state, http.StatusForbidden, "publisher cannot publish to this topic")
 		return
 	}

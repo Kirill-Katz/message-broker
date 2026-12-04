@@ -1,21 +1,55 @@
 # Lab 4 — Message broker in Go
 
-Complete **Part 1 (HTTP), Tasks 1–3**, using Go's standard `net/http` server and client. Includes the **Part 2 protobuf contract, generated Go messages and gRPC client/server interfaces, and regeneration commands**. The gRPC transport and gRPC console programs are deliberately **not implemented yet**.
+Complete **Part 1 (HTTP), Tasks 1–3** and **Part 2 (gRPC), Tasks 1–3**. Both transports reuse the same concurrent, persistent broker core, while their servers and console clients remain separate programs.
 
 ## Build and test
 
-Requirements: **Go 1.24+**, macOS or Linux, and `make`. Internet access is needed for the first dependency download. The HTTP implementation itself uses only the standard library; external Go dependencies are for the generated Part 2 bindings.
+Requirements: **Go 1.24+**, macOS or Linux, and `make`. Internet access is needed for the first dependency download. The HTTP implementation itself uses only the standard library; external Go dependencies provide gRPC and Protocol Buffers for Part 2.
 
 ```sh
-make build                  # bin/broker, bin/publisher, bin/subscriber
-make test                   # unit, HTTP integration, and real SIGKILL recovery tests
+make build                  # HTTP and gRPC broker/publisher/subscriber binaries
+make test                   # unit, HTTP/gRPC integration, and SIGKILL recovery tests
 make race                   # same tests with Go's race detector (requires a C compiler)
 make check                  # vet + race tests + build
 ```
 
 `protoc` is **not** needed for a normal build: generated Go files are included.
 
-## Run: two publishers, two subscribers
+## Run Part 2: gRPC
+
+Prepare credentials as for Part 1, then start the gRPC-only broker:
+
+```sh
+cp tokens.example.json tokens.json
+chmod 600 tokens.json
+./bin/grpc-broker -listen :50051 -data ./data-grpc -tokens ./tokens.json -log ./grpc-broker.log
+```
+
+Start two subscribers in separate terminals:
+
+```sh
+./bin/grpc-subscriber -broker localhost:50051 -topic grades
+```
+
+Then start the publishers:
+
+```sh
+export BROKER_TOKEN=teacher-demo-token-change-me
+./bin/grpc-publisher -broker localhost:50051 -topic grades -sender teacher
+```
+
+```sh
+export BROKER_TOKEN=ana-demo-token-change-me
+./bin/grpc-publisher -broker localhost:50051 -topic grades -sender Ana
+```
+
+The subscriber output is the same as in Part 1. For two computers, bind to `:50051`, allow TCP port 50051 through the firewall and use the broker computer's LAN address in both clients. This lab setup uses plaintext HTTP/2, so use it only on a trusted lab network.
+
+The gRPC publisher sends `authorization: Bearer TOKEN` metadata. A missing or unknown token returns `Unauthenticated`; a valid token used for a forbidden topic or another sender returns `PermissionDenied`. `Publish` is unary, `Subscribe` is server-streaming, and `ListTopics` is unary. The optional `-after` cursor replays retained messages and then follows live delivery; automatic reconnection resumes after the last displayed ID.
+
+Part 2 uses the same atomic snapshots as Part 1. Restart `grpc-broker` with the same `-data` directory and the next message ID continues without losing acknowledged messages.
+
+## Run Part 1: HTTP with two publishers and two subscribers
 
 Prepare credentials (the example tokens are public, for local demonstration only):
 
@@ -172,7 +206,7 @@ Permissions are exact topic names, **not** patterns or wildcards. Malformed conf
 
 This intentionally small lab design retains all history in memory and rewrites a topic's complete snapshot on each publish. It favors clear, explainable crash safety over throughput for huge histories. It is not a production-scale broker.
 
-## Part 2 — protobuf definitions and compilation
+## Part 2 — protobuf definitions and implementation
 
 Contract: [`api/proto/broker.proto`](api/proto/broker.proto).
 
@@ -180,7 +214,7 @@ Contract: [`api/proto/broker.proto`](api/proto/broker.proto).
 - `Broker.Subscribe(SubscribeRequest) -> stream Message`: topic and optional replay cursor.
 - `Broker.ListTopics(ListTopicsRequest) -> ListTopicsReply`: retained sizes.
 - `Message`: the lab's exact field numbers/types, including `google.protobuf.Timestamp`.
-- Future authentication belongs in `authorization: Bearer TOKEN` gRPC metadata, **not** the protobuf message. The future server must return `Unauthenticated` / `PermissionDenied` as specified in the lab.
+- Authentication is sent in `authorization: Bearer TOKEN` gRPC metadata, **not** in the protobuf message. The server returns `Unauthenticated` / `PermissionDenied` as specified in the lab.
 
 Generated files are checked in under [`gen/broker/v1/`](gen/broker/v1/): `broker.pb.go` and `broker_grpc.pb.go`. These compile in the normal build/test commands and expose both gRPC client and server bindings. The contract tests check protobuf round-tripping, optional cursor presence, and the server-streaming method descriptor.
 
@@ -200,7 +234,7 @@ The generation script installs project-local, **pinned** plugins:
 - `protoc-gen-go v1.36.6`
 - `protoc-gen-go-grpc v1.5.1`
 
-Generation was tested with `protoc 36.2`; use the same compiler version for byte-for-byte identical generated files. The runtime modules are pinned in `go.mod` / `go.sum`. Do not edit generated bindings by hand. When implementing Part 2 later, add separate gRPC-only entry points and reuse the transport-independent `internal/broker` core; do not mix HTTP endpoints into the Part 2 server.
+Generation was tested with `protoc 36.2`; use the same compiler version for byte-for-byte identical generated files. The runtime modules are pinned in `go.mod` / `go.sum`. Do not edit generated bindings by hand. The gRPC-only entry points are `cmd/grpc-broker`, `cmd/grpc-publisher`, and `cmd/grpc-subscriber`; the transport implementation is in `internal/grpcapi` and its shared client is in `internal/grpcclient`.
 
 ## Source map and defense checklist
 
@@ -214,13 +248,14 @@ Generation was tested with `protoc 36.2`; use the same compiler version for byte
 | Publish validation and streaming responses | `internal/httpapi/publish.go`, `internal/httpapi/stream.go` |
 | Shared HTTP client and subscriber stream processing | `internal/client/client.go`, `cmd/subscriber/stream.go` |
 | Atomic persistence, continuous IDs after restart | `internal/broker/store.go`; restart / SIGKILL tests |
-| Bearer authentication, 401/403, topic permissions | `internal/httpapi/auth.go`, `server.go`, `tokens.example.json` |
-| Request and delivery logs | `broker.log`, JSON structured logging in HTTP API |
+| Shared bearer credentials and topic permissions | `internal/auth/auth.go`, `tokens.example.json` |
+| Request and delivery logs | `broker.log`, `grpc-broker.log`, transport API packages |
 | Protobuf contract and generated bindings | `api/proto/broker.proto`, `gen/broker/v1`, `make proto` |
-| Tests | `internal/broker/broker_test.go`, `internal/httpapi/server_test.go`, `cmd/subscriber/stream_test.go`, `gen/broker/v1/contract_test.go` |
+| gRPC server, metadata auth and streaming | `internal/grpcapi/server.go`, `internal/grpcclient/client.go` |
+| Tests | `internal/broker/broker_test.go`, `internal/httpapi/server_test.go`, `internal/grpcapi/server_test.go`, `cmd/subscriber/stream_test.go`, `gen/broker/v1/contract_test.go` |
 
-The core is transport-independent: storage handles disk operations, delivery workers advance topic queues, and subscriptions own reader cursors. HTTP handlers handle only transport concerns. Lock ownership and the broker-before-topic lock order are documented beside the shared state. The subscriber keeps connection/retry control separate from message decoding and output.
+The core is transport-independent: storage handles disk operations, delivery workers advance topic queues, and subscriptions own reader cursors. HTTP and gRPC handlers handle only transport concerns. Lock ownership and the broker-before-topic lock order are documented beside the shared state. The subscriber keeps connection/retry control separate from message decoding and output.
 
-Tests cover concurrent publishers and identical ordered streams, topic isolation, replay/live boundaries, restart recovery, actual process kill during snapshot replacement, exclusive directory locking, corrupt storage, failed persistence without skipped IDs, shutdown, blocked/disconnected writers, auth and malformed/oversized requests, and request/delivery logs.
+Tests cover both transports, concurrent publishers and identical ordered streams, topic isolation, replay/live boundaries, restart recovery, actual process kill during snapshot replacement, exclusive directory locking, corrupt storage, failed persistence without skipped IDs, shutdown, blocked/disconnected writers, auth status codes, malformed/oversized HTTP requests, and request/delivery logs.
 
-The local Git repository is initialized. Before defense, **review the code, commit it, push it to your own GitHub/GitLab repository, and send that URL to the teacher**. No remote repository is configured automatically. Be ready to explain the queue/cursors, locks, atomic rename, bearer permissions, and stream framing; the lab explicitly requires explaining and modifying the code at defense.
+Before defense, **review the code, commit it, push it to your repository, and send that URL to the teacher**. Be ready to explain the queue/cursors, locks, atomic rename, bearer metadata permissions, and gRPC stream handling; the lab explicitly requires explaining and modifying the code at defense.

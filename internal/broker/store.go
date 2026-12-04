@@ -7,12 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
-// A store is exclusively owned by one broker process. flock is released even
-// after SIGKILL, unlike a lock file whose mere existence is used as the lock.
-// This implementation targets Linux and macOS.
+// A store is exclusively owned by one broker process. The operating system
+// releases its advisory lock when the process exits, including after a crash.
 type store struct {
 	dir  string
 	lock *os.File
@@ -31,7 +29,7 @@ func openStore(dir string) (*store, []snapshot, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err = lockFile(lock); err != nil {
 		lock.Close()
 		return nil, nil, fmt.Errorf("data directory already in use: %w", err)
 	}
@@ -111,12 +109,7 @@ func (s *store) save(topic string, messages []Message) (committed bool, err erro
 
 	// From this point on the new snapshot is installed, even if syncing the
 	// directory fails. The caller must not reuse the committed message ID.
-	directory, err := os.Open(s.dir)
-	if err != nil {
-		return true, err
-	}
-	defer directory.Close()
-	return true, directory.Sync()
+	return true, syncDir(s.dir)
 }
 
 func (s *store) close() error {
